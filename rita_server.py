@@ -283,8 +283,7 @@ def handle_tg_update(upd):
     if cmd == "status":
         with LOCK:
             st = {
-                "tunnel": open(TUNNEL_URL_FILE, encoding="utf-8").read().strip()
-                if os.path.isfile(TUNNEL_URL_FILE) else "",
+                "tunnel": public_base_url(),
                 "devices": len(DEVICES),
                 "events": len(EVENTS),
                 "queued": sum(len(v) for v in COMMANDS.values()),
@@ -355,15 +354,24 @@ def handle_tg_update(upd):
     tg_send("unknown command. /help for list.", chat=chat_s)
 
 
+def public_base_url():
+    try:
+        if os.path.isfile(TUNNEL_URL_FILE):
+            v = open(TUNNEL_URL_FILE, encoding="utf-8").read().strip()
+            if v:
+                return v.rstrip("/")
+    except Exception:
+        pass
+    return (os.environ.get("RITA_PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+
+
 def tg_sync_webhook_loop():
     if not TG_TOKEN:
         return
     last = ""
     while True:
         try:
-            url = open(TUNNEL_URL_FILE, encoding="utf-8").read().strip() if os.path.isfile(TUNNEL_URL_FILE) else ""
-            if not url:
-                url = (os.environ.get("RITA_PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").strip()
+            url = public_base_url()
             if url and url != last:
                 info = tg_api("getWebhookInfo").get("result", {})
                 want = url.rstrip("/") + "/tg-webhook"
