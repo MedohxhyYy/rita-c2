@@ -1,0 +1,19 @@
+# language: YAML, file: render.yaml, target: Render Blueprint (free plan, no card)
+services:
+  - type: web
+    name: rita-c2
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: RITA_TOKEN
+        sync: false
+      - key: RITA_NO_TLS
+        value: "1"
+      - key: RITA_PORT
+        value: "10000"
+      - key: RITA_TELEGRAM_TOKEN
+        sync: false
+      - key: RITA_TELEGRAM_CHAT
+        sync: false
