@@ -21,6 +21,7 @@ TLS pin to compile into app/build.gradle.kts:
 Prefix result with "sha256/".
 """
 import base64
+import hmac
 import json
 import os
 import ssl
@@ -67,6 +68,13 @@ TG_DEVICE = ""
 
 def log(msg):
     print(msg, file=sys.stderr, flush=True)
+
+
+def _since(q):
+    try:
+        return max(0, int(q.get("since", ["0"])[0]))
+    except Exception:
+        return 0
 
 
 def load_state():
@@ -362,13 +370,12 @@ def handle_tg_update(upd):
         except Exception as e:
             tg_send("frame_decode_error: %s" % e, chat=chat_s)
         return
-    if cmd in ("queue", "q", "run", "cmd"):
-        rest = rest[1:] if rest and rest[0].startswith("/") else rest
     if cmd in ("queue", "q", "run", "cmd", "") or cmd in CMD_KEYS:
         if not rest and cmd in ("queue", "q", "run", "cmd"):
             tg_send("usage: /queue <cmd> [k=v ...]", chat=chat_s)
             return
-        name = cmd if cmd in CMD_KEYS else (rest[0] if rest else "")
+        # "/queue /screenshot" and "/queue screenshot" are both accepted.
+        name = cmd if cmd in CMD_KEYS else (rest[0].lstrip("/") if rest else "")
         tokens = rest if cmd in CMD_KEYS else rest[1:]
         if name not in CMD_KEYS:
             tg_send("unknown command: " + name, chat=chat_s)
@@ -387,6 +394,11 @@ def handle_tg_update(upd):
 
 
 def public_base_url():
+    # Explicit deployment URL always wins. A stale local tunnel file must never
+    # override Render (RENDER_EXTERNAL_URL) or a configured RITA_PUBLIC_URL.
+    env_url = (os.environ.get("RITA_PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").strip()
+    if env_url:
+        return env_url.rstrip("/")
     try:
         if os.path.isfile(TUNNEL_URL_FILE):
             v = open(TUNNEL_URL_FILE, encoding="utf-8").read().strip()
@@ -394,17 +406,18 @@ def public_base_url():
                 return v.rstrip("/")
     except Exception:
         pass
-    return (os.environ.get("RITA_PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+    return ""
 
 
 def tg_sync_webhook_loop():
     if not TG_TOKEN:
         return
-    last = ""
     while True:
         try:
             url = public_base_url()
-            if url and url != last:
+            if url:
+                # Checked every minute, not only on URL change: if anything else
+                # (e.g. a legacy local server) repoints the webhook, self-heal here.
                 info = tg_api("getWebhookInfo").get("result", {})
                 want = url.rstrip("/") + "/tg-webhook"
                 if info.get("url") != want:
@@ -412,7 +425,6 @@ def tg_sync_webhook_loop():
                            allowed_updates=json.dumps(["message", "my_chat_member"]),
                            drop_pending_updates="true")
                     log("tg_webhook_set " + want)
-                last = url
         except Exception as e:
             log("tg_webhook_sync_err: %s" % e)
         time.sleep(60)
@@ -449,12 +461,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def read_body(self):
-        n = int(self.headers.get("Content-Length", "0"))
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        if n < 0 or n > 10 * 1024 * 1024:
+            raise ValueError("body_too_large")
         return json.loads(self.rfile.read(n).decode() or "{}")
 
     def authorized(self, body, query):
+        # Fail closed when the deployment token was never configured.
+        if not TOKEN or TOKEN == "change-me":
+            return False
         tok = body.get("token") or query.get("token", [None])[0] or self.headers.get("X-Rita-Token")
-        return tok == TOKEN
+        return bool(tok) and hmac.compare_digest(str(tok), TOKEN)
 
     def do_GET(self):
         u = urlparse(self.path)
@@ -509,10 +526,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         with LOCK:
             if u.path == "/events":
-                since = int(q.get("since", ["0"])[0])
+                since = _since(q)
                 self.send_json(200, {"events": EVENTS[since:], "next": len(EVENTS)})
             elif u.path == "/uploads":
-                since = int(q.get("since", ["0"])[0])
+                since = _since(q)
                 self.send_json(200, {"uploads": UPLOADS[since:], "next": len(UPLOADS)})
             elif u.path == "/devices":
                 self.send_json(200, {"devices": DEVICES})
