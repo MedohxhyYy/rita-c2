@@ -409,9 +409,24 @@ def public_base_url():
     return ""
 
 
+def tg_webhook_sync_enabled():
+    # Only the instance that owns the public deployment may touch Telegram's webhook.
+    # Render injects RENDER_EXTERNAL_URL; a local/legacy server (even when started
+    # with RITA_PUBLIC_URL for links) must stay out of getWebhookInfo/setWebhook,
+    # otherwise a flaky local route logs tg_webhook_sync_err every minute or can
+    # repoint the bot webhook by mistake. Other hosts opt in with RITA_WEBHOOK_SYNC=1.
+    flag = os.environ.get("RITA_WEBHOOK_SYNC")
+    if flag == "0":
+        return False
+    if flag == "1":
+        return True
+    return bool((os.environ.get("RENDER_EXTERNAL_URL") or "").strip())
+
+
 def tg_sync_webhook_loop():
-    if not TG_TOKEN:
+    if not TG_TOKEN or not tg_webhook_sync_enabled():
         return
+    last_err = None
     while True:
         try:
             url = public_base_url()
@@ -425,8 +440,14 @@ def tg_sync_webhook_loop():
                            allowed_updates=json.dumps(["message", "my_chat_member"]),
                            drop_pending_updates="true")
                     log("tg_webhook_set " + want)
+                if last_err is not None:
+                    log("tg_webhook_sync_recovered")
+                    last_err = None
         except Exception as e:
-            log("tg_webhook_sync_err: %s" % e)
+            msg = str(e)
+            if msg != last_err:
+                log("tg_webhook_sync_err: %s" % msg)
+                last_err = msg
         time.sleep(60)
 
 
